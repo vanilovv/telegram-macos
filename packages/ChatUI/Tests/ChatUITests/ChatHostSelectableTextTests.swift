@@ -40,6 +40,22 @@ final class ChatHostSelectableTextTests: XCTestCase {
         throw XCTSkip("no point for \(index)")
     }
 
+    func testShiftArrowsMoveOverWholeCharactersInBothDirections() throws {
+        for character in ["👩‍💻", "🇬🇪", "e\u{301}"] {
+            let (_, host) = try pair("a\(character)b")
+            for forward in [true, false] {
+                let start = NSRange(location: forward ? 0 : host.value.length - 1, length: 1)
+                host.selectedRange = (start, forward ? start.lowerBound : start.upperBound)
+                let manager = SelectManager()
+                manager.add(range: start, layout: host, stableId: 1, index: 0)
+                XCTAssertTrue(manager.extendCharacterSelection(forward: forward))
+                XCTAssertEqual(manager.selectedText, forward ? "a\(character)" : "\(character)b")
+                XCTAssertTrue(manager.extendCharacterSelection(forward: !forward))
+                XCTAssertEqual(host.selectedRange.range, start)
+            }
+        }
+    }
+
     func testSelectionGranularityDragEmojiLinksAndDatesMatchRowLabel() throws {
         let text = "Hello world, this is a long plain message_with words\nand a second paragraph 123 here"
         let (label, host) = try pair(text, link: NSRange(location: 6, length: 5))

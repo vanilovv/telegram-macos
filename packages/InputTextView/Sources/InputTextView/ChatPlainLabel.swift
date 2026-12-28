@@ -12,8 +12,13 @@ public final class ChatPlainLabel {
 
     private static let evaluator = LoomDocumentEvaluator(id: "input.chat-label.ink", document: document, trust: .app)
 
-    public static func characterRange(_ range: NSRange, textLength: Int, cursor: Int, forward: Bool, stopsAtEnd: Bool = false) -> NSRange? {
-        guard case let .record(result)? = evaluator.value("moveCharacter", [.int(range.location), .int(range.length), .int(textLength), .int(cursor), .bool(forward), .bool(stopsAtEnd)], slot: "output"),
+    public static func characterRange(_ range: NSRange, in text: String, cursor: Int, forward: Bool) -> NSRange? {
+        let edit = LoomTextEdit(text)
+        guard range.location >= 0, range.length >= 0, range.location <= edit.length - range.length else { return nil }
+        let step = forward ? edit.after : edit.before
+        let args: [Value] = [.int(range.location), .int(range.length), .int(edit.length), .int(cursor),
+                             .bool(forward), .int(step(range.lowerBound)), .int(step(range.upperBound))]
+        guard case let .record(result)? = evaluator.value("moveCharacter", args, slot: "output"),
               let location = result["location"]?.asInt, let length = result["length"]?.asInt else { return nil }
         return NSRange(location: location, length: length)
     }

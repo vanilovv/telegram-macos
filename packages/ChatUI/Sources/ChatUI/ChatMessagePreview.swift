@@ -973,7 +973,7 @@ final class ChatPreviewParagraph {
         view.textSelectionColor = { [weak self] _ in self?.text?.selectText.cgColor }
         view.copyAttributedText = { [weak self] _ in
             guard let self, let text, permitsSelection else { return true }
-            syncSelection()
+            text.selectedRange.range = view.selectedTextRange ?? NSRange(location: NSNotFound, length: 0)
             if text.interactions.copy?() == true || self.text !== text || !permitsSelection { return true }
             guard let range = view.selectedTextRange else { return false }
             return text.interactions.copyValue(text.value, range) || self.text !== text || !permitsSelection
@@ -985,7 +985,7 @@ final class ChatPreviewParagraph {
             ink.updateFontSmoothing()
             if case .attachment(nil) = change {
                 updateKeyboardFocus(false)
-                finishHover()
+                hover.cancel()
                 menuRequest.cancel()
             }
         }
@@ -997,7 +997,7 @@ final class ChatPreviewParagraph {
             case "previewMenu":
                 if let event = view.menuInput { openMenu(event) }
             case "previewActionHover":
-                finishHover()
+                hover.cancel()
             case "previewCode":
                 if let index = arguments.first?.asInt, codeCopies.indices.contains(index) {
                     codeCopies[index].copyCode(window: view.hostWindow)
@@ -1016,7 +1016,7 @@ final class ChatPreviewParagraph {
                 break
             }
         }
-        hoverTracker = Hosts.current.trackHover(view, moved: nil, exited: { [weak self] in self?.finishHover() })
+        hoverTracker = Hosts.current.trackHover(view, moved: nil, exited: { [weak self] in self?.hover.cancel() })
     }
 
     deinit {
@@ -1034,7 +1034,9 @@ final class ChatPreviewParagraph {
     }
 
     static func prepare(_ text: ChatDrawnSelectableText, zeroWidthHost: LoomHostTextLayout? = nil) -> Prepared {
-        let (ranges, links) = linkTargets(text)
+        let table = ChatLoomTextBubble.links(text, prefix: "preview")
+        let links = text.mayItems ? table.values : table.values.filter { !isCopyLink($0.value) }
+        let ranges = table.ranges.filter { links[$0.target] != nil }
         let measured = ChatLoomTextBubble.textFamilies(text).flatMap { _ in
             ChatLoomTextBubble.hostLayout(text, drawingSize: text.layoutSize, paletteIdentity: 0, links: ranges)
                 ?? ChatLoomTextBubble.hostLayout(text, drawingSize: text.layoutSize, paletteIdentity: 0)?.withLinks(ranges, paletteIdentity: 0)
@@ -1045,7 +1047,7 @@ final class ChatPreviewParagraph {
             if case .codeCopy = $0.kind { return true }
             return false
         }
-        let dates = formattedDates(text)
+        let dates = text.value.dateRuns
         let actions = codeCopies.enumerated().map { LoomHostTextAction(rect: $1.frame, id: "code", payload: .int($0)) }
             + dates.enumerated().map { LoomHostTextAction(range: $1.range, id: "date", payload: .int($0)) }
         let layout = rightToLeftQuoteGeometry(host).map(host.withSelectionGeometry) ?? host
@@ -1064,16 +1066,6 @@ final class ChatPreviewParagraph {
         return .init(paintX: { _, origin in origin.x },
                      dragX: { origins[$0].x + (quoted[$0] ? rightToLeftQuoteInset : 0) },
                      constrainsLeadingEdge: { _ in true })
-    }
-
-    private static func formattedDates(_ text: ChatDrawnSelectableText) -> [(range: NSRange, data: TextViewFormattedDateData)] {
-        text.value.dateRuns
-    }
-
-    private static func linkTargets(_ text: ChatDrawnSelectableText) -> ([(range: NSRange, target: String)], [String: ChatLoomTextBubble.Link]) {
-        let table = ChatLoomTextBubble.links(text, prefix: "preview")
-        let links = text.mayItems ? table.values : table.values.filter { !isCopyLink($0.value) }
-        return (table.ranges.filter { links[$0.target] != nil }, links)
     }
 
     private static func zeroWidthLayout(_ host: LoomHostTextLayout, text: ChatDrawnSelectableText) -> LoomHostTextLayout? {
@@ -1282,11 +1274,11 @@ final class ChatPreviewParagraph {
 
     private func cursor(at point: CGPoint) -> PlatformCursorShape? {
         guard let text, let frame = view.pageRect(id: "body-ink"), frame.contains(point) else {
-            finishHover()
+            hover.cancel()
             return nil
         }
         if view.concealsSpoiler(at: point) {
-            finishHover()
+            hover.cancel()
             return .pointingHand
         }
         if let link = permittedLink(at: point) {
@@ -1295,12 +1287,8 @@ final class ChatPreviewParagraph {
             })
             return .pointingHand
         }
-        finishHover()
-        return permitsSelection && view.value(of: "selectable")?.isTruthy == true ? .iBeam : nil
-    }
-
-    private func finishHover() {
         hover.cancel()
+        return permitsSelection && view.value(of: "selectable")?.isTruthy == true ? .iBeam : nil
     }
 
     private func updateKeyboardFocus(_ focused: Bool) {
@@ -1336,15 +1324,11 @@ final class ChatPreviewParagraph {
         if keyboardRange != range {
             text.selectedRange = (range, extendsPastEnd ? range.lowerBound : range.upperBound)
         }
-        guard let moved = ChatPlainLabel.characterRange(range, textLength: text.value.length, cursor: text.selectedRange.anchor, forward: forward) else { return true }
+        guard let moved = ChatPlainLabel.characterRange(range, in: text.value.string, cursor: text.selectedRange.anchor, forward: forward) else { return true }
         text.selectedRange.range = moved
-        keyboardRange = text.selectedRange.range
-        view.setTextSelection(element, text.selectedRange.range)
+        keyboardRange = moved
+        view.setTextSelection(element, moved)
         return true
-    }
-
-    private func syncSelection() {
-        text?.selectedRange.range = view.selectedTextRange ?? NSRange(location: NSNotFound, length: 0)
     }
 }
 

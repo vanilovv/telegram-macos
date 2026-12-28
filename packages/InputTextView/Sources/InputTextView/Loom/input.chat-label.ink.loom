@@ -9,20 +9,25 @@ state accessibilityEnabled = false
 
 state output = nil
 
-func validCharacterRange(location, length, textLength, forward) = location >= 0 && location <= textLength && length >= 0 && length <= textLength - location && (!forward || length < textLength - location)
+func characterSelection(start, end) = ["location": start, "length": end - start]
 
-func characterRange(location, length, textLength, cursor, forward, stopsAtEnd) = validCharacterRange(location, length, textLength, forward && stopsAtEnd) ? moveValidCharacter(location, length, textLength, cursor, forward) : nil
-
-func moveValidCharacter(location, length, textLength, cursor, forward) {
-    let leading = location >= cursor
-    let nextLocation = forward ? (leading ? location : location + 1) : (leading && length > 1 ? location : max(0, location - 1))
-    let nextLength = forward ? (leading ? length + 1 : length - (length > 1 ? 1 : 0)) : (leading ? max(0, length - (length > 1 ? 1 : 0)) : length + (location > 0 ? 1 : 0))
-    let clippedLocation = min(textLength, nextLocation)
-    return ["location": clippedLocation, "length": min(nextLength, textLength - clippedLocation)]
+func moveRight(start, end, leading, nextStart, nextEnd, stop) {
+    let shrink = !leading && nextStart < end
+    return stop && !shrink ? nil : characterSelection(leading ? start : nextStart, shrink ? end : nextEnd)
 }
 
-on moveCharacter(location, length, textLength, cursor, forward, stopsAtEnd) {
-    output = characterRange(location, length, textLength, cursor, forward, stopsAtEnd)
+func moveLeft(start, end, leading, previousStart, previousEnd) {
+    let shrink = leading && previousEnd > start
+    let moveEnd = leading && (shrink || start > 0)
+    return characterSelection(shrink ? start : previousStart, moveEnd ? previousEnd : end)
+}
+
+on moveCharacter(location, length, textLength, cursor, forward, stepStart, stepEnd) {
+    let valid = location >= 0 && location <= textLength && length >= 0 && length <= textLength - location
+    let end = location + length
+    let leading = location >= cursor
+    output = !valid ? nil : forward ? moveRight(location, end, leading, stepStart, stepEnd, end == textLength)
+                                    : moveLeft(location, end, leading, stepStart, stepEnd)
 }
 
 ZStack(alignment: .topLeading) {

@@ -98,15 +98,12 @@ extension ChatController {
         }
     }
 
-    private func extendSelectionWithShift(forward: Bool) -> Bool {
-        guard let event = Platform.current.input.currentEvent, event.modifiers.contains(.shift),
-              window?.focusTarget === selectManager.focus, !selectManager.isEmpty else { return false }
-        return selectManager.extendCharacterSelection(forward: forward)
-    }
-
     public func arrowKeyAction(forward: Bool) -> KeyHandlerResult {
         if let window, LoomModals.has(in: window) { return .invokeNext }
-        if extendSelectionWithShift(forward: forward) { return .invoked }
+        if Platform.current.input.currentEvent?.modifiers.contains(.shift) == true, window?.focusTarget === selectManager.focus, !selectManager.isEmpty {
+            _ = selectManager.extendCharacterSelection(forward: forward)
+            return .invoked
+        }
         let state = chatInteraction.presentation
         switch ChatModePolicy.output([
             "kind": .string("arrow"), "forward": .bool(forward),

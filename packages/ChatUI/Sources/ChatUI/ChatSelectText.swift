@@ -17,7 +17,7 @@ import InAppSettings
 
 struct SelectContainer {
     let value: ChatTextValue
-    let range: NSRange
+    var range: NSRange
     let index: Int
     let header: String?
     fileprivate let copyHeader: ChatSelectionCopyHeader?
@@ -59,8 +59,7 @@ final class SelectManager {
         }
     }
 
-    private var ranges:Atomic<[RangeEntry]> = Atomic(value: [])
-
+    private let ranges = Atomic<[RangeEntry]>(value: [])
     private let selectionOrder = Atomic<[AnyHashable: Int]>(value: [:])
 
     func add(range: NSRange, layout: ChatDrawnSelectableText, header: String? = nil, copyHeader: ChatSelectionCopyHeader? = nil, stableId: AnyHashable, index: Int) {
@@ -98,8 +97,7 @@ final class SelectManager {
     var coversSeveralTexts: Bool {
         ranges.with { $0.filter { $0.container.range.length > 0 }.count > 1 }
     }
-    
-    
+
     var offeredText: String? {
         guard let chatInteraction, let peer = chatInteraction.peer else { return nil }
         let cachedData = chatInteraction.presentation.cachedData
@@ -209,16 +207,15 @@ final class SelectManager {
     }
 
     func extendCharacterSelection(forward: Bool) -> Bool {
-        var moved = false
-        _ = ranges.modify { ranges in
-            guard let entry = forward ? ranges.last : ranges.first, let selection = entry.selection else { return ranges }
-            let container = entry.container
-            guard let range = ChatPlainLabel.characterRange(container.range, textLength: container.value.length, cursor: selection.selectedRange.anchor, forward: forward, stopsAtEnd: true) else { return ranges }
+        let moved = ranges.with { entries in
+            guard let entry = forward ? entries.last : entries.first, let selection = entry.selection,
+                  let range = ChatPlainLabel.characterRange(entry.container.range, in: entry.container.value.string, cursor: selection.selectedRange.anchor, forward: forward),
+                  range != entry.container.range else { return false }
+            entry.container.range = range
             selection.selectedRange.range = range
-            entry.container = SelectContainer(value: container.value, range: range, index: container.index, header: container.header, copyHeader: container.copyHeader)
-            moved = true
-            return ranges
+            return true
         }
+        if moved { NotificationCenter.default.post(name: ChatLoomDrawnRowNative.selectionDidChange, object: self) }
         return moved
     }
 
