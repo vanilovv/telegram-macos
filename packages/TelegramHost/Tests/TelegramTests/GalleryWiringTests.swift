@@ -252,15 +252,30 @@ final class GalleryWiringTests: XCTestCase {
         }
     }
 
+    private func drawn(_ view: LoomHostView) -> [String] {
+        (view.paintedPicture == nil ? [] : ["photo"]) + view.paintedSubviews.flatMap(drawn) + view.paintedOverlays.filter { $0 is LoomLayerHostRootLayer }.map { _ in "background" }
+    }
+
     func testThePhotoOfTheViewerIsDrawnAboveItsDarkBackground() throws {
-        func drawn(_ view: LoomHostView) -> [String] {
-            (view.paintedPicture == nil ? [] : ["photo"]) + view.paintedSubviews.flatMap(drawn) + view.paintedOverlays.filter { $0 is LoomLayerHostRootLayer }.map { _ in "background" }
-        }
         try withScreens { screens, context in
             _ = try open(Self.photo(1), context, on: screens)
             let pages = try XCTUnwrap(viewer).pager.view
             XCTAssertTrue(Self.wait(10) { drawn(pages).contains("photo") }, "\(drawn(pages))")
             XCTAssertEqual(drawn(pages), ["background", "photo"])
+        }
+    }
+
+    func testTheGalleryDrawsTheOriginalFileWithoutDimensions() throws {
+        for previews in [[], Self.photo(4).representations] {
+            let file = TelegramMediaFile(fileId: MediaId(namespace: Namespaces.Media.LocalFile, id: 3), partialReference: nil, resource: Self.photo(3).representations[0].resource, previewRepresentations: previews, videoThumbnails: [], immediateThumbnailData: nil, mimeType: "image/png", size: nil,
+                                         attributes: [.FileName(fileName: "picture.png")], alternativeRepresentations: [])
+            try withScreens { screens, context in
+                _ = try open(file, context, on: screens)
+                let pager = try XCTUnwrap(viewer).pager
+                XCTAssertTrue(Self.wait(10) { drawn(pager.view).contains("photo") }, "\(drawn(pager.view))")
+                let item = try XCTUnwrap(pager.selectedItem as? MGalleryPhotoItem)
+                XCTAssertEqual(item.media.representationForDisplayAtSize(PixelDimensions(1280, 1280))?.resource.id, file.resource.id)
+            }
         }
     }
 

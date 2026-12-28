@@ -136,7 +136,7 @@ private enum GalleryMediaRoute {
         if media is TelegramMediaImage { return MGalleryPhotoItem(context, entry, size) }
         if let file = media as? TelegramMediaFile {
             if self == .message, file.isVideo, !file.isAnimated { return MGalleryVideoItem(context, entry, size, cachedData: cachedData) }
-            if (self == .message || self == .playableWebpage), file.mimeType.hasPrefix("image/") { return MGalleryPhotoItem(context, entry, size) }
+            if (self == .message || self == .playableWebpage), file.mimeType.hasPrefix("image/") || file.isGraphicFile { return MGalleryPhotoItem(context, entry, size) }
             if file.isVideo, file.isAnimated { return MGalleryGIFItem(context, entry, size) }
             let displaysVideo: Bool
             switch self {

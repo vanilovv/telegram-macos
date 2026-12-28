@@ -92,9 +92,10 @@ class MGalleryPhotoItem: MGalleryItem {
 
     private static func photoMedia(_ media: Media) -> TelegramMediaImage {
         guard let file = media as? TelegramMediaFile else { return media as! TelegramMediaImage }
-        var representations = file.previewRepresentations
+        let dimensions = file.dimensions ?? PixelDimensions(0, 0)
+        var representations = dimensions.width > 0 && dimensions.height > 0 ? file.previewRepresentations : []
         representations.append(TelegramMediaImageRepresentation(
-            dimensions: file.dimensions ?? PixelDimensions(0, 0), resource: file.resource,
+            dimensions: dimensions, resource: file.resource,
             progressiveSizes: [], immediateThumbnailData: nil, hasVideo: false, isPersonal: false
         ))
         return TelegramMediaImage(imageId: MediaId(namespace: 0, id: 0), representations: representations,
@@ -214,17 +215,11 @@ class MGalleryPhotoItem: MGalleryItem {
         if livePhotoRetention.disappeared() { releaseLivePhotoPlayerIfDistant() }
     }
 
-    override var sizeValue: NSSize {
-        guard let largest = media.representations.last else { return NSZeroSize }
-        return (modifiedSize ?? largest.dimensions.size).fitted(pagerSize)
-    }
+    override var sizeValue: NSSize { smallestValue(for: pagerSize) }
 
     func smallestValue(for size: NSSize) -> NSSize {
-        guard let largest = media.representations.last else { return pagerSize }
-        if let modifiedSize, modifiedSize.width / modifiedSize.height != largest.dimensions.size.width / largest.dimensions.size.height {
-            return modifiedSize.fitted(size)
-        }
-        return largest.dimensions.size.fitted(size)
+        guard let source = modifiedSize ?? media.representations.last?.dimensions.size, source.width > 0, source.height > 0 else { return size }
+        return source.fitted(size)
     }
 
     override func request(immediately: Bool) {

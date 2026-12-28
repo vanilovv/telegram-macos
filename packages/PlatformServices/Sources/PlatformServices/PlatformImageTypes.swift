@@ -44,9 +44,18 @@ public enum MediaFileKinds {
 
     private static let typesSentAsMedia: Set<String> = ["video/mp4", "video/mov", "video/quicktime", "video/m4v", "video/x-m4v"]
     private static let typesShownAsFilm = typesSentAsMedia.union(["video/avi", "video/x-msvideo"])
+    private static let typesShownAsPicture: Set<String> = [
+        "image/jpeg", "image/pjpeg", "image/x-jpeg", "image/jpg", "image/png", "image/x-png", "image/apng", "image/tiff", "image/x-tiff",
+        "image/bmp", "image/x-bmp", "image/x-ms-bmp", "image/x-windows-bmp", "image/heic", "image/heif", "image/avif"
+    ]
 
     public static func isSentAsFilm(mimeType: String) -> Bool { typesSentAsMedia.contains(essence(mimeType)) }
     public static func isShownAsFilm(mimeType: String) -> Bool { typesShownAsFilm.contains(essence(mimeType)) }
+
+    public static func isShownAsPicture(mimeType: String) -> Bool {
+        guard let first = mimeType.utf8.first, first == UInt8(ascii: "i") || first == UInt8(ascii: "I") || first <= UInt8(ascii: " ") else { return false }
+        return typesShownAsPicture.contains(mimeType) || typesShownAsPicture.contains(essence(mimeType))
+    }
 
     private static func essence(_ mimeType: String) -> String {
         mimeType.prefix { $0 != ";" }.trimmingCharacters(in: .whitespaces).lowercased()
