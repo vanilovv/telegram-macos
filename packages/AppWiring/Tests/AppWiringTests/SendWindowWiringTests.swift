@@ -26,11 +26,11 @@ final class SendWindowWiringTests: WiringTestCase {
         return try account()
     }
 
-    private func open(_ chat: ChatInteraction, _ native: [String: Any]) throws -> LoomScreenModal {
+    private func open(_ chat: ChatInteraction, _ native: [String: Any], chatComposer: Bool = false) throws -> LoomScreenModal {
         LoomInterfaceActions.install(libraries, host: LoomInterfaceHost(window: { [window] _ in window }, account: { _ in nil }, menu: { [environment] _ in (environment.context, nil) }))
         AppData.install(libraries, backend: AppData.backend { nil })
         chat.sendMedias = { [weak self] media, _, _, _, _, _, _, _, _ in self?.sentMedia += media.count }
-        let modal = try XCTUnwrap(LoomScreens.modal("media.preview_sender", context: chat.context, state: ["asMedia": false], native: native.merging(["interaction": chat]) { $1 }))
+        let modal = try XCTUnwrap(LoomScreens.modal("media.preview_sender", context: chat.context, state: ["asMedia": false, "chatComposer": .bool(chatComposer)], native: native.merging(["interaction": chat]) { $1 }))
         modal.screen.libraries = modal.screen.libraries.map(libraries.merged)
         LoomScreens.present(modal, for: window)
         if native["urls"] != nil { waitUntil("the window has its file") { if case let .record(session) = modal.screen.loomView?.runtime.value(of: "session") { session["mediaCount"] == .int(1) } else { false } } }
@@ -141,6 +141,41 @@ final class SendWindowWiringTests: WiringTestCase {
         XCTAssertTrue(AttachmentComposer.add([second], toWindowOf: chat))
         waitUntil("the second file joins the window") { session("mediaCount") == .int(2) }
         waitUntil("closing would lose it") { session("hasChanges") == .bool(true) }
+    }
+
+    func testASecondShareJoinsOnlyTheChosenChatsDraft() throws {
+        let main = try start(), own = WiredAccount(main.account, shared: main.sharedContext, window: window, environment: environment, isExternal: true)
+        let chat = ChatInteraction(chatLocation: .peer(main.peerId), context: own), directory = try folder()
+        let files = ["one.txt", "two.txt", "three.txt"].map { directory.appendingPathComponent($0) }
+        for file in files { try Data([1]).write(to: file) }
+        _ = chat.appendText("caption")
+        let modal = try open(chat, ["urls": [files[0]]], chatComposer: true)
+        AppActions.register(.featureExternalContext) { _, _ in own }
+        defer { AppActions.unregister(.featureExternalContext) }
+        let share = ShareFilesObject(main, urls: [files[1]])
+        var refused = false
+        _ = share.perform(to: [PeerId(7)], threadId: nil).start(error: { _ in refused = true })
+        waitUntil("the other chat is refused") { refused }
+        var checks = 0, rejected: Bool?
+        AppActions.register(.featureFileSizeLimitExceed) { _, _ in
+            checks += 1
+            return true
+        }
+        defer { AppActions.unregister(.featureFileSizeLimitExceed) }
+        share.perform(to: [chat.peerId], threadId: nil).start().dispose()
+        _ = share.perform(to: [chat.peerId], threadId: nil).start(error: { XCTFail($0) })
+        waitUntil("both files stay with the caption") {
+            guard case let .record(session) = modal.screen.loomView?.runtime.value(of: "session") else { return false }
+            return session["mediaCount"] == .int(2) && session["captionLength"] == .int(7)
+        }
+        XCTAssertEqual(checks, 1)
+        XCTAssertTrue(AttachmentComposer.bindSendSourceValidation({ checks == 1 }, to: modal))
+        let third = ShareFilesObject(main, urls: [files[2]])
+        _ = third.perform(to: [chat.peerId], threadId: nil).start(error: { _ in rejected = true }, completed: { rejected = false })
+        waitUntil("the picker hears the draft went away during the check") { rejected != nil }
+        XCTAssertEqual(checks, 2)
+        XCTAssertEqual(rejected, true)
+        XCTAssertEqual(sentMedia, 0)
     }
 
     func testTheSendWindowKeepsTheFilesTheChatNoLongerTakes() throws {

@@ -660,13 +660,7 @@ private final class PreviewSenderSession {
     }
 
     private func configureTextView() {
-        let myPeerColor = context.myPeer?.namePeerColor
-        let colors: PeerNameColors.Colors
-        if let myPeerColor {
-            colors = context.peerNameColors.get(myPeerColor)
-        } else {
-            colors = .init(main: resolvedTheme.colors.accent)
-        }
+        let colors = context.myPeer?.namePeerColor.map { context.peerNameColors.get($0) } ?? PeerNameColors.Colors(main: resolvedTheme.colors.accent)
         textView.inputTheme = resolvedTheme.inputTheme.withUpdatedQuote(colors).withUpdatedPlaceholderColor(resolvedTheme.colors.darkGrayText)
         textView.interactions.max_height = 180
         textView.interactions.min_height = 40
@@ -722,17 +716,15 @@ private final class PreviewSenderSession {
         }
 
         guard let emojies else { return }
-        emojies.update(chat.peerId, { [weak self] emoji, _ in
-            _ = self?.draft.appendText(Updated_ChatTextInputState(string: emoji))
-            if let window = self?.textView.scrollView.window as? HandlerWindow ?? self?.hostModal?.window {
-                _ = window.makeFirstResponder(self?.textView.responder)
-            }
-        }, { [weak self] sticker, _, _, _, _ in
-            let text = (sticker.file._parse().customEmojiText ?? sticker.file._parse().stickerText ?? clown).fixed
-            _ = self?.draft.appendText(.animated(sticker.file._parse(), text: text))
-            if let window = self?.textView.scrollView.window as? HandlerWindow ?? self?.hostModal?.window {
-                _ = window.makeFirstResponder(self?.textView.responder)
-            }
+        let append: (Updated_ChatTextInputState) -> Void = { [weak self] text in
+            guard let self else { return }
+            self.draft.appendText(text)
+            let window = self.textView.scrollView.window as? HandlerWindow ?? self.hostModal?.window
+            _ = window?.makeFirstResponder(self.textView.responder)
+        }
+        emojies.update(chat.peerId, { emoji, _ in append(.init(string: emoji)) }, { sticker, _, _, _, _ in
+            let file = sticker.file._parse()
+            append(.animated(file, text: (file.customEmojiText ?? file.stickerText ?? clown).fixed))
         }, draft)
     }
 
@@ -1060,13 +1052,10 @@ private final class PreviewSenderSession {
         if updateAttachments({ $0.set(urls) }) { analyticsMediaJourney?.step(.reorderMedia) }
     }
 
-    private func canAcceptAdditionalMedia() -> Bool {
-        guard let file = appFile else { return true }
-        return file.isAnimated || file.isVideo
-    }
+    private var canAcceptAdditionalMedia: Bool { appFile.map { $0.isAnimated || $0.isVideo } ?? true }
 
     private func promoteAppFileAndInsert(_ list: [URL], route: AnalyticsMediaJourney.Spec.Step) {
-        guard !pendingActions.isClosed, !sent, let file = appFile, canAcceptAdditionalMedia(), !list.isEmpty else { return }
+        guard !pendingActions.isClosed, !sent, let file = appFile, canAcceptAdditionalMedia, !list.isEmpty else { return }
         let filePath = context.account.postbox.mediaBox.resourceData(file.resource) |> filter { $0.complete } |> take(1) |> map { $0.path }
         appFilePromoteDisposable.set((filePath |> deliverOnMainQueue).start(next: { [weak self] path in
             guard let self, !self.pendingActions.isClosed, !self.sent, self.appFile != nil else { return }
@@ -1111,13 +1100,11 @@ private final class PreviewSenderSession {
         }
     }
 
-    func holdDrop() { heldDrop = chat.captureDeferredSendAction() }
-
     func chooseAttachments(replacing key: String? = nil) {
-        guard !pendingActions.isClosed, !sent, canAcceptAdditionalMedia() else { return }
+        guard !pendingActions.isClosed, !sent, canAcceptAdditionalMedia else { return }
         let current = capturePendingAction()
         FeatureFilePanelsHooks.filePanel(allowMultiple: key == nil, for: context.window, analyticsContext: analyticsContext) { [weak self] paths in
-            guard let self, let paths, !paths.isEmpty, current(), self.canAcceptAdditionalMedia() else { return }
+            guard let self, let paths, !paths.isEmpty, current(), self.canAcceptAdditionalMedia else { return }
             self.pick(paths.map { URL(fileURLWithPath: $0, isDirectory: false) }) { [weak self] urls in
                 guard let self, let url = urls.first else { return }
                 guard let key else { return self.insertAdditionUrls(urls, route: .addPicker) }
@@ -1131,10 +1118,16 @@ private final class PreviewSenderSession {
     func addDroppedFiles(_ paths: [String]) {
         let dropAction = heldDrop
         heldDrop = nil
-        guard !pendingActions.isClosed, !sent, canAcceptAdditionalMedia(), !paths.isEmpty, dropAction?.takeIfCurrent() == true else { return }
+        guard !pendingActions.isClosed, !sent, canAcceptAdditionalMedia, !paths.isEmpty, dropAction?.takeIfCurrent() == true else { return }
         pick(paths.map { URL(fileURLWithPath: $0, isDirectory: false) }) { [weak self] urls in
             if !urls.isEmpty { self?.insertAdditionUrls(urls, route: .addDrop) }
         }
+    }
+
+    fileprivate func acceptsShare(to peerId: PeerId) -> Bool {
+        chatComposer && !storyAttachment && chat.mode == .history && chat.chatLocation == .peer(peerId)
+            && !pendingActions.isClosed && !sent && !renderWait.holdsSend && agentCaption == nil && paymentConfirmation == nil
+            && AttachmentComposer.isFrontmost(hostModal) && canAcceptAdditionalMedia && validateSendSource()
     }
 
     private func pick(_ urls: [URL], then: @escaping ([URL]) -> Void) {
@@ -1183,23 +1176,6 @@ private final class PreviewSenderSession {
         guard let send = renderWait.takeSend(when: { !archiveReadiness.isRetrying && !senderOptionsPending && isCurrentMedia(preview) && !preview.isPreparing }) else { return }
         publishStateIfReady()
         send()
-    }
-
-    func cancelRender() {
-        renderWait.cancel?()
-    }
-
-    func setMode(_ name: String) {
-        guard let mode = PreviewSenderSendingState.Mode(rawValue: name) else { return }
-        if mode != sendingState.mode {
-            analyticsMediaJourney?.step(mode == .media ? .selectMedia : mode == .archive ? .selectArchive : .selectFile)
-        }
-        updateInteractiveState { $0.mode = mode }
-    }
-
-    func setCollage(_ grouped: Bool) {
-        if grouped != sendingState.isCollage { analyticsMediaJourney?.step(grouped ? .selectGrouped : .selectUngrouped) }
-        updateInteractiveState { $0.wantsCollage = grouped }
     }
 
     func setSpoiler(_ key: String?, hidden: Bool) {
@@ -1325,11 +1301,6 @@ private final class PreviewSenderSession {
         guard let edit = attachmentEdits.begin(for: url, urls: _urls), edit.apply() else { return }
         editorDisposable.set(nil)
         if updateCustomPreview(url.path, nil) { analyticsMediaJourney?.step(.removeCover) }
-    }
-
-    func openPrimaryEditor() {
-        guard let url = _urls.first else { return }
-        runEditor(url, paint: false)
     }
 
     private func runEditor(_ url: URL, paint: Bool) {
@@ -1806,35 +1777,6 @@ private final class PreviewSenderSession {
         return childGuard?() == true
     }
 
-    func openCaptionLimitPremium(length: Int) {
-        guard takeChildGuard() else { return }
-        FeatureNavigationAppActions.showPremiumLimitObserved(context, .caption(length), analyticsContext: analyticsContext)
-    }
-
-    func boostToUnrestrict() {
-        guard takeChildGuard(), let totalBoostNeed = chat.presentation.totalBoostNeed, totalBoostNeed > 0 else { return }
-        chat.boostToUnrestrict(.unblockText(totalBoostNeed))
-    }
-
-    func trackStep(_ step: String) {
-        let blockers: [String: AnalyticsMediaJourney.Spec.LastBlocker] = ["blocked:preparation": .preparation, "blocked:captionLimit": .captionLimit, "blocked:slowMode": .slowMode]
-        guard let blocker = blockers[step] else { return }
-        analyticsMediaJourney?.retrySubmissionIfBlocked()
-        analyticsMediaJourney?.submissionBlocked(blocker)
-        if blocker == .captionLimit { childGuard = capturePendingAction() }
-    }
-
-    func returnKey(event: String, call: LoomCall) {
-        guard AttachmentComposer.isFrontmost(hostModal),
-              let currentEvent = Platform.current.input.currentEvent, FastSettings.checkSendingAbility(for: currentEvent),
-              isReady, !textView.hasMarkedText else { return }
-        call.send(event, [.string(currentEvent.modifiers.contains(.command) ? "cmdEnter" : "enter")])
-    }
-
-    func closeSent() {
-        hostModal?.closeDirectly(animationType: .noMorph)
-    }
-
     func confirmDiscard(event: String, title: String, text: String, ok: String, call: LoomCall) {
         guard !pendingActions.isClosed, !sent else { return }
         analyticsMediaJourney?.step(.openConfirmation)
@@ -1847,13 +1789,6 @@ private final class PreviewSenderSession {
             }
             childAction.dismissed()
         }
-    }
-
-    func prepareClose() {
-        if !sent {
-            analyticsMediaJourney?.cancel()
-        }
-        cleanup()
     }
 
     private func removeEffectOverlay() {
@@ -2041,9 +1976,19 @@ private final class PreviewSenderSession {
         presentationDisposables.add((draftUpdates |> distinctUntilChanged(isEqual: {
             $0.value.effectiveInput == $1.value.effectiveInput && $0.value.interfaceState.messageEffect == $1.value.interfaceState.messageEffect
         }) |> deliverOnMainQueue).start(next: { [weak self] update in
-            let old = oldDraft, new = update.value
-            oldDraft = new
-            self?.applyCaption(new.effectiveInput, previous: old.effectiveInput, changedEffect: new.interfaceState.messageEffect != old.interfaceState.messageEffect, animated: update.animated)
+            guard let self else { return }
+            let old = oldDraft.effectiveInput, input = update.value.effectiveInput
+            let changedEffect = update.value.interfaceState.messageEffect != oldDraft.interfaceState.messageEffect
+            oldDraft = update.value
+            if input.inputText != old.inputText || input.attributes != old.attributes || changedEffect {
+                self.pendingActions.invalidate()
+            }
+            if input != old { self.updateInput(input, animated: update.animated) }
+            if changedEffect {
+                if self.messageEffect == nil { self.removeEffectOverlay() }
+                self.publishStateIfReady()
+            }
+            if input != old { self.captionControl?.requestCaretReveal() }
         }))
         let chatUpdates: Signal<ChatPresentationUpdate, NoError> = chat.presentationUpdates
         presentationDisposables.add((chatUpdates |> distinctUntilChanged(isEqual: {
@@ -2052,37 +1997,12 @@ private final class PreviewSenderSession {
         }) |> deliverOnMainQueue).start(next: { [weak self] update in
             let old = oldChat, new = update.value
             oldChat = new
-            self?.applySendRestrictions(slowModeChanged: new.slowMode != old.slowMode, paidStarsChanged: new.sendPaidMessageStars != old.sendPaidMessageStars, effectiveInputChanged: new.effectiveInput != old.effectiveInput)
+            guard let self else { return }
+            let slowModeChanged = new.slowMode != old.slowMode
+            if slowModeChanged && self.appFile == nil { self.updateAttachments { _ in false } }
+            if slowModeChanged || new.sendPaidMessageStars != old.sendPaidMessageStars { self.publishStateIfReady() }
+            if new.effectiveInput != old.effectiveInput { self.captionControl?.requestCaretReveal() }
         }))
-    }
-
-    private func applyCaption(_ input: ChatTextInputState, previous oldInput: ChatTextInputState, changedEffect: Bool, animated: Bool) {
-        if input.inputText != oldInput.inputText || input.attributes != oldInput.attributes || changedEffect {
-            pendingActions.invalidate()
-        }
-        if input != oldInput {
-            updateInput(input, animated: animated)
-        }
-        if changedEffect {
-            if messageEffect == nil { removeEffectOverlay() }
-            publishStateIfReady()
-        }
-        if input != oldInput {
-            captionControl?.requestCaretReveal()
-        }
-    }
-
-    private func applySendRestrictions(slowModeChanged: Bool, paidStarsChanged: Bool, effectiveInputChanged: Bool) {
-        if slowModeChanged {
-            if appFile == nil { updateAttachments { _ in false } }
-            publishStateIfReady()
-        }
-        if paidStarsChanged {
-            publishStateIfReady()
-        }
-        if effectiveInputChanged {
-            captionControl?.requestCaretReveal()
-        }
     }
 
     private func updateTextInputSuggestions(_ files: [TelegramMediaFile], range: NSRange, animated: Bool) {
@@ -2148,20 +2068,22 @@ private final class PreviewSenderSession {
         suggestions.context(with: result, for: view, relativeView: ensureHelperAnchor(in: view), animated: true)
     }
 
-    func setCaptionPlaceholder(_ placeholder: String) {
-        if textView.placeholder != placeholder {
-            textView.placeholder = placeholder
-        }
-    }
-
     func apply(_ command: LoomAttachmentCommand, _ call: LoomCall) {
         switch command {
-        case let .setCaptionPlaceholder(text): setCaptionPlaceholder(text)
+        case let .setCaptionPlaceholder(text):
+            if textView.placeholder != text { textView.placeholder = text }
         case let .flyMessageEffect(event, id): flyEffect(event: event, id: id, call: call)
-        case let .setAttachmentMode(mode): setMode(mode)
-        case let .groupAttachments(group): setCollage(group)
+        case let .setAttachmentMode(name):
+            guard let mode = PreviewSenderSendingState.Mode(rawValue: name) else { return }
+            if mode != sendingState.mode {
+                analyticsMediaJourney?.step(mode == .media ? .selectMedia : mode == .archive ? .selectArchive : .selectFile)
+            }
+            updateInteractiveState { $0.mode = mode }
+        case let .groupAttachments(group):
+            if group != sendingState.isCollage { analyticsMediaJourney?.step(group ? .selectGrouped : .selectUngrouped) }
+            updateInteractiveState { $0.wantsCollage = group }
         case let .setAttachmentSpoiler(key, hidden): setSpoiler(key, hidden: hidden)
-        case .holdAttachmentDrop: holdDrop()
+        case .holdAttachmentDrop: heldDrop = chat.captureDeferredSendAction()
         case .chooseAttachments: chooseAttachments()
         case let .replaceAttachment(key): chooseAttachments(replacing: key)
         case let .addDroppedFiles(paths): addDroppedFiles(paths)
@@ -2173,23 +2095,39 @@ private final class PreviewSenderSession {
         case .priceAttachments: togglePaid()
         case .editVideoCover: editVideoCover()
         case .removeVideoCover: removeVideoCover()
-        case .editFirstAttachment: openPrimaryEditor()
+        case .editFirstAttachment:
+            if let url = _urls.first { runEditor(url, paint: false) }
         case let .reorderAttachments(from, to):
             if rowEntries.count == _urls.count { reorderIndex(from: from, to: to) }
         case let .openEmojiPicker(anchor): showEmoji(anchorId: anchor, call: call)
-        case .cancelMediaRender: cancelRender()
+        case .cancelMediaRender: renderWait.cancel?()
         case let .openSendMenu(event, anchor, items, effects, title):
             openSendMenu(event: event, anchorId: anchor, entries: items, showEffects: effects, effectsTitle: title, call: call)
         case .clearMessageEffect: setMessageEffect(nil)
-        case let .captionReturn(event): returnKey(event: event, call: call)
-        case .closeSentDraft: closeSent()
+        case let .captionReturn(event):
+            guard AttachmentComposer.isFrontmost(hostModal),
+                  let currentEvent = Platform.current.input.currentEvent, FastSettings.checkSendingAbility(for: currentEvent),
+                  isReady, !textView.hasMarkedText else { return }
+            call.send(event, [.string(currentEvent.modifiers.contains(.command) ? "cmdEnter" : "enter")])
+        case .closeSentDraft: hostModal?.closeDirectly(animationType: .noMorph)
         case let .confirmDraftDiscard(event, title, text, ok): confirmDiscard(event: event, title: title, text: text, ok: ok, call: call)
         case let .confirmSendPayment(title, text, ok, checkbox): confirmPayment(title: title, text: text, ok: ok, checkbox: checkbox)
         case let .shakeCaption(all): shakeCaption(selectAll: all)
-        case let .openCaptionLimitPremium(length): openCaptionLimitPremium(length: length)
-        case .boostToUnrestrict: boostToUnrestrict()
-        case let .trackMediaStep(step): trackStep(step)
-        case .closeAttachmentDraft: prepareClose()
+        case let .openCaptionLimitPremium(length):
+            guard takeChildGuard() else { return }
+            FeatureNavigationAppActions.showPremiumLimitObserved(context, .caption(length), analyticsContext: analyticsContext)
+        case .boostToUnrestrict:
+            guard takeChildGuard(), let needed = chat.presentation.totalBoostNeed, needed > 0 else { return }
+            chat.boostToUnrestrict(.unblockText(needed))
+        case let .trackMediaStep(step):
+            let blockers: [String: AnalyticsMediaJourney.Spec.LastBlocker] = ["blocked:preparation": .preparation, "blocked:captionLimit": .captionLimit, "blocked:slowMode": .slowMode]
+            guard let blocker = blockers[step] else { return }
+            analyticsMediaJourney?.retrySubmissionIfBlocked()
+            analyticsMediaJourney?.submissionBlocked(blocker)
+            if blocker == .captionLimit { childGuard = capturePendingAction() }
+        case .closeAttachmentDraft:
+            if !sent { analyticsMediaJourney?.cancel() }
+            cleanup()
         }
     }
 
@@ -2218,7 +2156,7 @@ private final class PreviewSenderSession {
         let firstVideo = medias.first as? TelegramMediaFile
         let cachedData = chat.presentation.cachedData as? CachedChannelData
         var snapshot = PreviewSenderSnapshot(sendingState)
-        (snapshot.ready, snapshot.isAppFile, snapshot.acceptsMoreMedia) = (isReady, isAppFile, !sent && canAcceptAdditionalMedia())
+        (snapshot.ready, snapshot.isAppFile, snapshot.acceptsMoreMedia) = (isReady, isAppFile, !sent && canAcceptAdditionalMedia)
         (snapshot.canMedia, snapshot.mediaOnlyOptions) = (options.contains(.media), options == [.media])
         snapshot.urlsCanCollage = !isAppFile && canCollage
         snapshot.spoilerAttachments = canHideAttachments && mediaState.urls.count == medias.count ? zip(mediaState.urls, medias).compactMap { url, media -> PreviewSenderSnapshot.Spoiler? in
@@ -2291,28 +2229,32 @@ public final class AttachmentComposer: LoomBoundLibrary, LoomAppDataHost {
         return true
     }
 
-    public static func attachJourney(_ journey: AnalyticsMediaJourney, to controller: AnyObject) {
-        guard let session = session(for: controller) else {
-            journey.discard()
-            return
+    public func addSharedFiles(_ urls: [URL], to peerId: PeerId, in context: any AccountContextProtocol) -> Signal<Bool, NoError> {
+        guard session.context === context, !urls.isEmpty, session.acceptsShare(to: peerId) else { return .single(false) }
+        let action = session.chat.captureDeferredSendAction()
+        return Signal<[URL]?, NoError> { [draft = session.draft] subscriber in
+            let finish: ([URL]?) -> Void = { subscriber.putNext($0); subscriber.putCompletion() }
+            return draft.pickFiles(urls, cancelled: { finish(nil) }, then: finish)
+        } |> map { [weak session] files in
+            guard let files, let session, action.takeIfCurrent(), session.acceptsShare(to: peerId) else { return false }
+            if !files.isEmpty { session.insertAdditionUrls(files, route: .addPicker) }
+            return true
         }
+    }
+
+    public static func attachJourney(_ journey: AnalyticsMediaJourney, to controller: AnyObject) {
+        guard let session = session(for: controller) else { return journey.discard() }
         session.analyticsMediaJourney = journey
     }
 
     public static func bindSendSourceValidation(_ isCurrent: @escaping () -> Bool, to controller: AnyObject) -> Bool {
-        guard let session = session(for: controller) else { return false }
-        return session.bindSendSourceValidation(isCurrent)
+        session(for: controller)?.bindSendSourceValidation(isCurrent) ?? false
     }
 
     public static func hasPreviewSenderModal(above modal: ModalPresentable?) -> Bool {
         let modals = LoomModals.controllers(in: modal?.modal?.window ?? InputDataUIHooks.mainWindow())
-        let candidates: ArraySlice<ModalPresentable>
-        if let modal, let index = modals.firstIndex(where: { $0 === modal }) {
-            candidates = modals[(index + 1)...]
-        } else {
-            candidates = modals[...]
-        }
-        return candidates.contains { ($0 as? LoomScreenModal)?.screen.screenId == "media.preview_sender" }
+        let start = modal.flatMap { target in modals.firstIndex { $0 === target } }.map { $0 + 1 } ?? 0
+        return modals.dropFirst(start).contains { ($0 as? LoomScreenModal)?.screen.screenId == "media.preview_sender" }
     }
 
     private static func session(for controller: AnyObject) -> PreviewSenderSession? {

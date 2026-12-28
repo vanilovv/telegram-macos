@@ -5,6 +5,7 @@ enum L {
     enum alert {
         static var buttonOKUpdateApp: String { Localization.translate(key: "Alert.ButtonOK.UpdateApp", hash: 0x2731c5a995bf6428) }
         static var privateChannelAccessError: String { Localization.translate(key: "Alert.PrivateChannel.AccessError", hash: 0xbb4b9c5890ba0d33) }
+        static var shareWindowBusy: String { Localization.translate(key: "Alert.ShareWindowBusy", hash: 0x81018f0d22d7468c) }
         static var userDoesntExists: String { Localization.translate(key: "Alert.UserDoesntExists", hash: 0x75a594bfff672fec) }
     }
 

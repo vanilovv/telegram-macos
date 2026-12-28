@@ -83,16 +83,26 @@ public final class ChatFilePicks {
 
     deinit { cancel() }
 
-    public func add(_ urls: [URL], for window: PlatformWindow, cancelled: @escaping () -> Void, deliver: @escaping ([PickedFile?]) -> Void) {
+    @discardableResult
+    public func add(_ urls: [URL], for window: PlatformWindow, cancelled: @escaping () -> Void, deliver: @escaping ([PickedFile?]) -> Void) -> Disposable {
         let pick = Pick(cancelled: cancelled, deliver: deliver)
         picks.append(pick)
         let checked = pickedFiles(urls) |> deliverOnMainQueue |> beforeNext { pick.files = $0 } |> afterDisposed { [weak self] in
-            if pick.files == nil { self?.cancel() }
+            if pick.files == nil, self?.picks.contains(where: { $0 === pick }) == true { self?.cancel() }
         }
         pick.work.set(pendingToast(checked, for: window, delay: 0.3, shouldPresent: { [weak self] in self?.picks.first === pick }).start(next: { [weak self] _ in self?.deliver() }))
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.patience) { [weak self] in
             pick.isLate = true
             self?.deliver()
+        }
+        return ActionDisposable { [weak self, weak pick] in
+            Queue.mainQueue().async {
+                guard let self, let index = self.picks.firstIndex(where: { $0 === pick }) else { return }
+                let stopped = self.picks.remove(at: index)
+                stopped.work.dispose()
+                stopped.cancelled()
+                self.deliver()
+            }
         }
     }
 
@@ -112,9 +122,10 @@ public final class ChatFilePicks {
 }
 
 public extension ChatInteraction {
-    func pickFiles(_ urls: [URL], journey: AnalyticsMediaJourney? = nil, then: @escaping ([URL]) -> Void) {
-        guard !urls.isEmpty else { journey?.fail(.emptySelection); return }
-        filePicks.add(urls, for: context.window, cancelled: { journey?.discard() }) { [context] files in
+    @discardableResult
+    func pickFiles(_ urls: [URL], journey: AnalyticsMediaJourney? = nil, cancelled: @escaping () -> Void = {}, then: @escaping ([URL]) -> Void) -> Disposable {
+        guard !urls.isEmpty else { journey?.fail(.emptySelection); cancelled(); return EmptyDisposable }
+        return filePicks.add(urls, for: context.window, cancelled: { journey?.discard(); cancelled() }) { [context] files in
             let read = files.compactMap { $0 }.filter { !$0.isEmpty }, refused = zip(urls, files).filter { $1?.isEmpty != false }.map { (url: $0, file: $1) }
             let large = read.filter { AppActions.perform(.featureFileSizeLimitExceed, context, $0.size) == false }
             let fits = read.filter { !large.contains($0) }.map(\.url)

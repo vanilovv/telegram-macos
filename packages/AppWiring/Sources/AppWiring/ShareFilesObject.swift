@@ -5,10 +5,10 @@ import Foundation
 import InputDataUI
 import InputView
 import Localization
-import LoomCore
 import LoomUI
 import PlatformServices
 import Postbox
+import PreviewSenderUI
 import SwiftSignalKit
 import TelegramContext
 import TelegramCore
@@ -32,10 +32,19 @@ public final class ShareFilesObject: ShareChatPicker {
 
     public override func perform(to peerIds: [PeerId], threadId: Int64?, comment: ChatTextInputState? = nil, sendPaidMessageStars: [PeerId: StarsAmount] = [:]) -> Signal<Never, String> {
         guard let peerId = peerIds.first else { return .complete() }
-        return Signal { [context, urls] subscriber in
-            context.openChat(.peer(peerId), action: .files(list: urls.map(\.path), behavior: .automatic))
-            subscriber.putCompletion()
-            return EmptyDisposable
+        return deferred { [context, urls] in
+            guard let owner = AppActions.perform(.featureExternalContext, context, peerId) ?? nil, owner !== context,
+                  let top = LoomModals.controllers(in: owner.window).last(where: { $0.modal?.isClosing == false }) else {
+                context.openChat(.peer(peerId), action: .files(list: urls.map(\.path), behavior: .automatic))
+                return .complete()
+            }
+            guard threadId == nil, owner.account.id == context.account.id,
+                  let composer: AttachmentComposer = (top as? LoomScreenModal)?.screen.host() else { return .fail(L.alert.shareWindowBusy) }
+            return composer.addSharedFiles(urls, to: peerId, in: owner) |> mapToSignalPromotingError { accepted in
+                guard accepted else { return .fail(L.alert.shareWindowBusy) }
+                owner.window.makeKeyAndOrderFront(nil)
+                return .complete()
+            }
         } |> runOn(.mainQueue())
     }
 
